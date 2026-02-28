@@ -1,0 +1,238 @@
+rules_version = '2';
+
+service firebase.storage {
+  // ==========================================================================
+  // HELPER FUNCTIONS
+  // ==========================================================================
+
+  // Check if user is authenticated
+  function isAuthenticated() {
+    return request.auth != null;
+  }
+
+  // Check if user has a specific role
+  function hasRole(role) {
+    return isAuthenticated() && get(/databases/$(database)/users/$(request.auth.uid)).data.role == role;
+  }
+
+  // Check if user is admin
+  function isAdmin() {
+    return hasRole('admin');
+  }
+
+  // Check if user is doctor
+  function isDoctor() {
+    return hasRole('doctor');
+  }
+
+  // Check if user is receptionist
+  function isReceptionist() {
+    return hasRole('receptionist');
+  }
+
+  // Check if user is patient
+  function isPatient() {
+    return hasRole('patient');
+  }
+
+  // Get user data
+  function getUserData() {
+    return get(/databases/$(database)/users/$(request.auth.uid)).data;
+  }
+
+  // Check if user owns the resource
+  function isOwnUser(uid) {
+    return request.auth.uid == uid;
+  }
+
+  // Validate file type
+  function isValidImageType() {
+    return request.resource.contentType.matches('image/.*') ||
+           request.resource.contentType == 'application/pdf';
+  }
+
+  // Validate file size (max 10MB for prescriptions, 5MB for profile photos)
+  function isValidFileSize(maxSize) {
+    return request.resource.size <= maxSize;
+  }
+
+  // ==========================================================================
+  // USER PROFILE IMAGES
+  // ==========================================================================
+
+  match /users/{userId}/profile/{fileName} {
+    // Users can read profile images
+    allow read: if isAuthenticated();
+    
+    // Users can upload their own profile image
+    allow write: if isAuthenticated() && isOwnUser(userId) 
+                 && isValidImageType() 
+                 && isValidFileSize(5 * 1024 * 1024); // 5MB max
+    
+    // Users can delete their own profile image
+    allow delete: if isAuthenticated() && isOwnUser(userId);
+  }
+
+  // ==========================================================================
+  // PATIENT DOCUMENTS (Medical reports, insurance cards, etc.)
+  // ==========================================================================
+
+  match /patients/{patientId}/documents/{documentId} {
+    // Patients can read their own documents
+    allow read: if isAuthenticated() && isOwnUser(patientId);
+    
+    // Doctors can read documents of their assigned patients
+    allow read: if isDoctor() && getUserData().assignedPatients[patientId] == true;
+    
+    // Receptionists and Admins can read all patient documents
+    allow read: if isReceptionist() || isAdmin();
+    
+    // Patients can upload their own documents
+    allow write: if isAuthenticated() && isOwnUser(patientId) 
+                 && isValidImageType() 
+                 && isValidFileSize(10 * 1024 * 1024); // 10MB max
+    
+    // Doctors can upload documents for their patients
+    allow write: if isDoctor() && getUserData().assignedPatients[patientId] == true 
+                 && isValidImageType() 
+                 && isValidFileSize(10 * 1024 * 1024);
+    
+    // Receptionists can upload documents for patients
+    allow write: if isReceptionist() && isValidImageType() && isValidFileSize(10 * 1024 * 1024);
+    
+    // Admins can upload any document
+    allow write: if isAdmin() && isValidImageType() && isValidFileSize(10 * 1024 * 1024);
+    
+    // Patients can delete their own documents
+    allow delete: if isAuthenticated() && isOwnUser(patientId);
+    
+    // Doctors can delete documents of their patients
+    allow delete: if isDoctor() && getUserData().assignedPatients[patientId] == true;
+    
+    // Receptionists and Admins can delete patient documents
+    allow delete: if isReceptionist() || isAdmin();
+  }
+
+  // ==========================================================================
+  // PRESCRIPTIONS (PDF exports, scanned prescriptions)
+  // ==========================================================================
+
+  match /prescriptions/{prescriptionId}/files/{fileName} {
+    // Patients can read their own prescription files
+    allow read: if isAuthenticated() && resource.metadata.patientId == request.auth.uid;
+    
+    // Doctors can read prescription files they created
+    allow read: if isDoctor() && resource.metadata.doctorId == request.auth.uid;
+    
+    // Receptionists and Admins can read all prescription files
+    allow read: if isReceptionist() || isAdmin();
+    
+    // Doctors can upload prescription files
+    allow write: if isDoctor() && request.resource.metadata.doctorId == request.auth.uid 
+                 && isValidImageType() 
+                 && isValidFileSize(10 * 1024 * 1024);
+    
+    // Admins can upload any prescription file
+    allow write: if isAdmin() && isValidImageType() && isValidFileSize(10 * 1024 * 1024);
+    
+    // Only Admins can delete prescription files
+    allow delete: if isAdmin();
+  }
+
+  // ==========================================================================
+  // APPOINTMENT ATTACHMENTS (Medical documents for appointments)
+  // ==========================================================================
+
+  match /appointments/{appointmentId}/attachments/{fileName} {
+    // Patients can read attachments for their appointments
+    allow read: if isAuthenticated() && resource.metadata.patientId == request.auth.uid;
+    
+    // Doctors can read attachments for their appointments
+    allow read: if isDoctor() && resource.metadata.doctorId == request.auth.uid;
+    
+    // Receptionists and Admins can read all appointment attachments
+    allow read: if isReceptionist() || isAdmin();
+    
+    // Patients can upload attachments for their appointments
+    allow write: if isAuthenticated() && resource.metadata.patientId == request.auth.uid 
+                 && isValidImageType() 
+                 && isValidFileSize(10 * 1024 * 1024);
+    
+    // Doctors can upload attachments for appointments
+    allow write: if isDoctor() && request.resource.metadata.doctorId == request.auth.uid 
+                 && isValidImageType() 
+                 && isValidFileSize(10 * 1024 * 1024);
+    
+    // Receptionists can upload attachments
+    allow write: if isReceptionist() && isValidImageType() && isValidFileSize(10 * 1024 * 1024);
+    
+    // Admins can upload any attachment
+    allow write: if isAdmin() && isValidImageType() && isValidFileSize(10 * 1024 * 1024);
+    
+    // Patients can delete their own attachments
+    allow delete: if isAuthenticated() && resource.metadata.patientId == request.auth.uid;
+    
+    // Doctors can delete attachments for their appointments
+    allow delete: if isDoctor() && resource.metadata.doctorId == request.auth.uid;
+    
+    // Receptionists and Admins can delete attachments
+    allow delete: if isReceptionist() || isAdmin();
+  }
+
+  // ==========================================================================
+  // CLINIC LOGO / BRANDING (Admin only)
+  // ==========================================================================
+
+  match /clinic/{fileName} {
+    // Anyone can read clinic branding (logo, etc.)
+    allow read: if true;
+    
+    // Only admins can upload clinic branding
+    allow write: if isAdmin() && isValidImageType() && isValidFileSize(5 * 1024 * 1024);
+    
+    // Only admins can delete clinic branding
+    allow delete: if isAdmin();
+  }
+
+  // ==========================================================================
+  // EXPORTS (Data exports - controlled by subscription)
+  // ==========================================================================
+
+  match /exports/{exportId} {
+    // Users can read their own exports
+    allow read: if isAuthenticated() && resource.metadata.userId == request.auth.uid;
+    
+    // Admins can read all exports
+    allow read: if isAdmin();
+    
+    // Check subscription plan for exports - only Professional and Enterprise
+    allow write: if isAuthenticated() 
+                 && (getUserData().subscriptionPlan == 'professional' || 
+                     getUserData().subscriptionPlan == 'enterprise')
+                 && isValidFileSize(50 * 1024 * 1024); // 50MB max for exports
+    
+    // Only the owner can delete their exports
+    allow delete: if isAuthenticated() && resource.metadata.userId == request.auth.uid;
+    
+    // Admins can delete any export
+    allow delete: if isAdmin();
+  }
+
+  // ==========================================================================
+  // TEMPORARY / CACHE FILES (System use only)
+  // ==========================================================================
+
+  match /temp/{fileName} {
+    // No public access - should be handled by Firebase Functions
+    allow read, write: if false;
+  }
+
+  // ==========================================================================
+  // DEFAULT DENY - Protect all other paths
+  // ==========================================================================
+
+  match /{allPaths=**} {
+    // Deny all by default - explicit permissions required for each path
+    allow read, write: if false;
+  }
+}
